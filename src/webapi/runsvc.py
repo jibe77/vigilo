@@ -43,6 +43,7 @@ from src.webapi.models import (
     RUN_PREPARING,
     RUN_QUEUED,
     RUN_RUNNING,
+    RUN_TERMINAL,
     AdminConfig,
     Job,
     Repository,
@@ -159,6 +160,22 @@ async def _launch_bg(run_id: uuid.UUID, engine: ExecutionEngine, job_id: uuid.UU
         try:
             await engine.start(run, job, repo)
         except Exception as exc:
+            # A concurrent cancel can itself be what broke the start (the
+            # run-detail cleanup races the in-flight clone). Never clobber a
+            # status the cancel endpoint already committed as terminal.
+            # no_autoflush: this session may hold a stale unflushed status.
+            run_id = run.id
+            with session.no_autoflush:
+                committed = await session.scalar(
+                    select(Run.status).where(Run.id == run_id)
+                )
+            if committed in RUN_TERMINAL:
+                logger.info(
+                    "engine.start failed for already-terminal run %s (%s): %s",
+                    run_id, committed, exc,
+                )
+                await session.rollback()
+                return
             logger.warning("engine.start failed for run %s: %s", run.id, exc)
             run.status = RUN_FAILED
             run.finished_at = datetime.now(timezone.utc)
@@ -178,6 +195,18 @@ async def _launch(session: AsyncSession, engine: ExecutionEngine, run: Run,
     try:
         await engine.start(run, job, repo)
     except Exception as exc:
+        # Same rule as _launch_bg: a cancel that raced the start wins over the
+        # start failure it caused; keep the committed terminal status as-is.
+        run_id = run.id
+        with session.no_autoflush:
+            committed = await session.scalar(select(Run.status).where(Run.id == run_id))
+        if committed in RUN_TERMINAL:
+            logger.info(
+                "engine.start failed for already-terminal run %s (%s): %s",
+                run_id, committed, exc,
+            )
+            await session.rollback()
+            return
         logger.warning("engine.start failed for run %s: %s", run.id, exc)
         run.status = RUN_FAILED
         run.finished_at = datetime.now(timezone.utc)

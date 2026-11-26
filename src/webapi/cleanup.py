@@ -45,3 +45,23 @@ def cleanup_run_source(data_dir: str) -> bool:
         except OSError as exc:  # pragma: no cover - best-effort
             logger.warning("cleanup failed for %s: %s", path, exc)
     return cleaned
+
+
+# --- materialization registry -------------------------------------------------
+# Cloning/extracting a run's source runs in a worker thread of the API process
+# and cannot be interrupted. Anything that would delete or reuse the checkout
+# (the run-detail cleanup above, a cancel) must know one is still in flight.
+_materializing: set[str] = set()
+
+
+def mark_materializing(run_id: object) -> None:
+    _materializing.add(str(run_id))
+
+
+def clear_materializing(run_id: object) -> None:
+    _materializing.discard(str(run_id))
+
+
+def is_materializing(run_id: object) -> bool:
+    """True while a run's source checkout is still being written."""
+    return str(run_id) in _materializing

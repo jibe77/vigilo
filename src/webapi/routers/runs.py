@@ -206,8 +206,13 @@ async def get_run(
     # Reclaim disk from the source checkout once terminal (keeps .vigilo outputs).
     if run.status in RUN_TERMINAL:
         try:
-            from src.webapi.cleanup import cleanup_run_source
-            cleanup_run_source(run.data_dir)
+            from src.webapi.cleanup import cleanup_run_source, is_materializing
+            # A run cancelled before its workflow started may still have its
+            # clone in flight (worker thread): deleting the half-written
+            # checkout under it corrupts the clone and turns the cancellation
+            # into a 'failed'. start() reclaims the checkout itself instead.
+            if not is_materializing(run.id):
+                cleanup_run_source(run.data_dir)
         except Exception:
             pass
     return run_to_read(run)

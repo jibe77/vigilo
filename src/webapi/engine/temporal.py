@@ -17,6 +17,13 @@ import logging
 import os
 import time
 
+from sqlalchemy import select
+
+from src.webapi.cleanup import (
+    cleanup_run_source,
+    clear_materializing,
+    mark_materializing,
+)
 from src.webapi.engine.common import (
     build_workflow_input,
     capture_source_info,
@@ -140,7 +147,26 @@ class TemporalEngine:
         # that can take minutes on a large source. Run it in a worker thread:
         # inline, the event loop stalls and the whole API stops answering until
         # the run has started.
-        await asyncio.to_thread(_materialize_and_capture)
+        mark_materializing(run.id)
+        try:
+            await asyncio.to_thread(_materialize_and_capture)
+        finally:
+            clear_materializing(run.id)
+
+        # A cancel that landed while the source was materializing could not
+        # interrupt the clone (worker thread), and this session's copy of the
+        # run is stale. Re-read the committed status: if the run was cancelled
+        # meanwhile, reclaim the checkout (the clone is finished, so deleting
+        # it is safe) and abort before the workflow starts; otherwise the run
+        # would flip back to 'running' behind the user's back.
+        from src.webapi.db import _session_maker
+        async with _session_maker()() as s:
+            committed = await s.scalar(select(Run.status).where(Run.id == run.id))
+        if committed == RUN_CANCELLED:
+            cleanup_run_source(run.data_dir)
+            raise RuntimeError(
+                "run cancelled while its source was being prepared; start aborted"
+            )
 
         # Everything per-run that is not a secret goes into the workflow input; the
         # GitLab token (push) and the job's cookie header are stored as an encrypted
