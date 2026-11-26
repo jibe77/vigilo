@@ -13,7 +13,7 @@ def _h(t):
     return {"Authorization": f"Bearer {t}"}
 
 
-async def _job_run(client, session_maker, notify_email: bool):
+async def _job_run(client, session_maker, notify_email: bool, settle):
     await _make_user(session_maker, "u@example.com", PW, "user")
     tok = await _token(client, "u@example.com", PW)
     rid = (await client.post("/repositories", headers=_h(tok),
@@ -23,6 +23,7 @@ async def _job_run(client, session_maker, notify_email: bool):
         "notify_email": notify_email})).json()
     assert job["notify_email"] is notify_email  # persisted + round-tripped
     run_id = (await client.post(f"/jobs/{job['id']}/run", headers=_h(tok))).json()["id"]
+    await settle()  # background launch must finish before we force the terminal state
     # force the run terminal so the completion-notify path runs on the next GET
     async with session_maker() as s:
         run = await s.get(Run, uuid.UUID(run_id))
@@ -32,21 +33,21 @@ async def _job_run(client, session_maker, notify_email: bool):
 
 
 class TestNotifyOptIn:
-    async def test_unchecked_sends_nothing(self, client, session_maker, fake_mailer):
-        tok, run_id = await _job_run(client, session_maker, notify_email=False)
+    async def test_unchecked_sends_nothing(self, client, session_maker, fake_mailer, settle):
+        tok, run_id = await _job_run(client, session_maker, notify_email=False, settle=settle)
         await client.get(f"/runs/{run_id}", headers=_h(tok))  # triggers _maybe_notify
         assert fake_mailer.sent == []
 
-    async def test_checked_emails_the_triggering_user(self, client, session_maker, fake_mailer):
-        tok, run_id = await _job_run(client, session_maker, notify_email=True)
+    async def test_checked_emails_the_triggering_user(self, client, session_maker, fake_mailer, settle):
+        tok, run_id = await _job_run(client, session_maker, notify_email=True, settle=settle)
         await client.get(f"/runs/{run_id}", headers=_h(tok))
         assert len(fake_mailer.sent) == 1
         msg = fake_mailer.sent[0]
         assert msg["to"] == "u@example.com"                 # the triggering user
         assert "succeeded" in msg["subject"].lower()
 
-    async def test_only_sent_once(self, client, session_maker, fake_mailer):
-        tok, run_id = await _job_run(client, session_maker, notify_email=True)
+    async def test_only_sent_once(self, client, session_maker, fake_mailer, settle):
+        tok, run_id = await _job_run(client, session_maker, notify_email=True, settle=settle)
         await client.get(f"/runs/{run_id}", headers=_h(tok))
         await client.get(f"/runs/{run_id}", headers=_h(tok))  # second poll
         assert len(fake_mailer.sent) == 1                # notified flag prevents dupes

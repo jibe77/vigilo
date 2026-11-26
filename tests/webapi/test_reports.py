@@ -105,8 +105,9 @@ class TestReport:
 
 
 class TestNotification:
-    async def test_email_sent_once_on_terminal(self, client, user_token, session_maker, fake_mailer):
+    async def test_email_sent_once_on_terminal(self, client, user_token, session_maker, fake_mailer, settle):
         run = await _repo_job_run(client, user_token)
+        await settle()  # background launch must finish before forcing the terminal state
         h = {"Authorization": f"Bearer {user_token}"}
         await _set_status(session_maker, run["id"], RUN_SUCCEEDED)
         # first GET after completion → one email
