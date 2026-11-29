@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -137,6 +138,41 @@ def _get_workspace_deliverables_path(input: ActivityInput) -> Path | None:
     effective = input.output_path or str(Path(input.repo_path) / ".vigilo" / input.session_id)
     path = Path(effective) / "deliverables"
     return path if path.is_dir() else None
+
+
+def _ensure_deliverables_link(input: ActivityInput) -> bool:
+    """Make ``<repo>/deliverables`` point at THIS run's workspace before an agent runs.
+
+    Agents read and write ``deliverables/`` relative to the checkout, so a link
+    that points at another run's workspace silently mixes two runs (the agent reads
+    foreign evidence and its report lands in the wrong job). A missing link or one
+    targeting another directory is repaired and logged with its old target; a real
+    directory is never touched. Returns True when something was repaired.
+    """
+    workspace = Path(
+        input.output_path or str(Path(input.repo_path) / ".vigilo" / input.session_id)
+    ) / "deliverables"
+    link = Path(input.repo_path) / "deliverables"
+    if not workspace.is_dir():
+        return False
+    try:
+        if link.is_symlink():
+            if link.resolve() == workspace.resolve():
+                return False
+            logger.warning(
+                "deliverables link pointed at %s instead of %s; repointing",
+                os.readlink(link), workspace,
+            )
+            link.unlink()
+        elif link.exists():
+            logger.warning("%s is a real directory, not the run workspace link; left as is", link)
+            return False
+        link.symlink_to(workspace)
+        logger.info("deliverables link now points at %s", workspace)
+        return True
+    except OSError as exc:
+        logger.warning("could not repair deliverables link %s: %s", link, exc)
+        return False
 
 
 async def _sync_deliverables(repo_path: str, output_path: str | None, session_id: str) -> None:
@@ -581,6 +617,10 @@ async def run_agent(agent_name: str, input: ActivityInput) -> dict[str, Any]:
                 session_id=input.session_id,
                 web_url=input.web_url,
             )
+
+        # 3.55. The agent reads/writes deliverables/ relative to the checkout: make
+        # sure that link targets this run's workspace, not another run's.
+        _ensure_deliverables_link(input)
 
         # 3.6. Git base ref (remediator only; see "Git policy" in run_agent's
         # docstring). Nothing is committed, reset or cleaned for any actor.
