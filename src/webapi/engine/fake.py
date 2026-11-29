@@ -23,6 +23,7 @@ class FakeEngine:
     def __init__(self) -> None:
         self.started: list[str] = []
         self.cancelled: list[str] = []
+        self.resumed: list[str] = []
 
     async def start(self, run: Run, job: Job, repo: Repository) -> None:
         self.started.append(str(run.id))
@@ -35,6 +36,12 @@ class FakeEngine:
         self.cancelled.append(str(run.id))
         if run.status not in RUN_TERMINAL:
             run.status = RUN_CANCELLED
+
+    async def resume(self, run: Run, job: Job, repo: Repository) -> None:
+        self.resumed.append(str(run.id))
+        run.status = RUN_RUNNING
+        run.error_summary = None
+        run.finished_at = None
 
     async def refresh(self, run: Run) -> None:
         # No-op: fake runs stay in whatever state start()/cancel() left them.

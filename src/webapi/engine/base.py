@@ -26,6 +26,16 @@ class ExecutionEngine(Protocol):
 
     async def refresh(self, run: Run) -> None: ...
 
+    async def resume(self, run: Run, job: Job, repo: Repository) -> None:
+        """Restart a FAILED run from the step that failed, keeping the work already
+        done. Raises :class:`ResumeError` when the run cannot be resumed."""
+        ...
+
+
+class ResumeError(Exception):
+    """The run cannot be resumed (wrong state, history gone, engine unsupported).
+    The message is safe to show to the user (HTTP 409)."""
+
 
 def new_run_identity() -> tuple[uuid.UUID, str, str]:
     """Return (run_id, session_id, task_queue) for a fresh run."""

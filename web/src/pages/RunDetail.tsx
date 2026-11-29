@@ -101,6 +101,10 @@ export function RunDetail() {
   const [artifacts, setArtifacts] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [resuming, setResuming] = useState(false);
+  const [resumeError, setResumeError] = useState<string | null>(null);
+  // Bumped on resume: the log stream ended with the failed run and must be reopened.
+  const [streamKey, setStreamKey] = useState(0);
   const [rail, setRail] = useState<TraceRailConfig | null>(null);
   const logScroll = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -172,7 +176,7 @@ export function RunDetail() {
       }
     })().catch(() => {});
     return () => controller.abort();
-  }, [id]);
+  }, [id, streamKey]);
 
   const isTerminal = run ? TERMINAL.has(run.status) : false;
   useEffect(() => {
@@ -226,6 +230,21 @@ export function RunDetail() {
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   }
 
+  async function resume() {
+    if (!id) return;
+    setResuming(true);
+    setResumeError(null);
+    try {
+      setRun(await api.resumeRun(id));
+      setEntries([]);
+      setStreamKey((k) => k + 1);
+    } catch (e) {
+      setResumeError(e instanceof Error ? e.message : "Failed to resume the run");
+    } finally {
+      setResuming(false);
+    }
+  }
+
   if (error && !run) return <p className="text-sm text-severity-critical">Could not load run: {error}</p>;
   if (!run) return <p className="text-slate">Loading…</p>;
 
@@ -255,7 +274,23 @@ export function RunDetail() {
             Cancel
           </button>
         )}
+        {run.status === "failed" && (
+          <button
+            className="btn-ghost ml-auto"
+            disabled={resuming}
+            title="Restart from the step that failed; completed steps are kept"
+            onClick={() => void resume()}
+          >
+            {resuming ? "Resuming…" : "Resume"}
+          </button>
+        )}
       </div>
+
+      {resumeError && (
+        <div className="card mb-4 border-severity-critical/30 bg-severity-critical/5 p-3 text-sm text-severity-critical">
+          Could not resume the run: {resumeError}
+        </div>
+      )}
 
       {!TERMINAL.has(run.status) &&
         retries.map((e) => {

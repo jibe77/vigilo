@@ -110,5 +110,9 @@ class MockEngine:
         if run.status not in RUN_TERMINAL:
             run.status = RUN_CANCELLED
 
+    async def resume(self, run: Run, job: Job, repo: Repository) -> None:
+        from src.webapi.engine.base import ResumeError
+        raise ResumeError("Mock runs always succeed; there is nothing to resume.")
+
     async def refresh(self, run: Run) -> None:
         return None

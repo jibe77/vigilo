@@ -151,6 +151,13 @@ class DockerTemporalEngine:
 
         await refresh_run(run, _client)
 
+    async def resume(self, run: Run, job: Job, repo: Repository) -> None:
+        from src.webapi.engine.base import ResumeError
+
+        # The per-run worker container exits when the workflow closes: resuming would
+        # first have to start a new container on the run's task queue.
+        raise ResumeError("Resuming a run is not supported by the container-per-run engine.")
+
     async def cancel(self, run: Run) -> None:
         # Terminate the workflow, then stop the container. Both best-effort.
         try:

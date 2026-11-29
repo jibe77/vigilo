@@ -99,7 +99,9 @@ async def resolve_job_cookie(job: Any) -> str | None:
     return build_vault(get_settings()).decrypt(cred.secret_enc)
 
 
-async def build_run_extras(run: Run, job: Any, repo: Repository, token: str | None) -> dict:
+async def build_run_extras(
+    run: Run, job: Any, repo: Repository, token: str | None, *, key: str | None = None,
+) -> dict:
     """Non-secret workflow-input fields about the source, patch push and authenticated
     testing, plus the ``secrets`` reference when the run holds any secret.
 
@@ -132,7 +134,7 @@ async def build_run_extras(run: Run, job: Any, repo: Repository, token: str | No
         from src.webapi.db import _session_maker
 
         async with _session_maker()() as session:
-            key = await secret_store.issue(session, run.id, bundle)
+            key = await secret_store.issue(session, run.id, bundle, key=key)
         extras["secrets"] = {"ref": str(run.id), "key": key}
     return extras
 
@@ -297,3 +299,58 @@ async def refresh_run(run: Run, client_factory) -> None:
                     run.total_cost_usd = float(cost)
         except Exception:
             pass
+
+
+def pick_reset_event_id(events: list) -> int:
+    """The event id to reset a closed workflow to so that it re-runs from the step
+    that failed.
+
+    Temporal's reset takes the id of a ``WorkflowTaskCompleted`` event: everything
+    before it is kept (completed activities are NOT re-executed), everything after it is
+    replayed. We want the workflow task that scheduled the activity (or child workflow)
+    that failed last, i.e. the nearest ``WorkflowTaskCompleted`` before it. Raises
+    ``ResumeError`` when no failed activity/child exists in the history.
+    """
+    from temporalio.api.enums.v1 import EventType as ET
+
+    from src.webapi.engine.base import ResumeError
+
+    scheduled: int | None = None
+    for ev in reversed(events):
+        t = ev.event_type
+        if t == ET.EVENT_TYPE_ACTIVITY_TASK_FAILED:
+            scheduled = ev.activity_task_failed_event_attributes.scheduled_event_id
+        elif t == ET.EVENT_TYPE_ACTIVITY_TASK_TIMED_OUT:
+            scheduled = ev.activity_task_timed_out_event_attributes.scheduled_event_id
+        elif t == ET.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_FAILED:
+            scheduled = ev.child_workflow_execution_failed_event_attributes.initiated_event_id
+        elif t == ET.EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_TIMED_OUT:
+            scheduled = ev.child_workflow_execution_timed_out_event_attributes.initiated_event_id
+        if scheduled:
+            break
+    if not scheduled:
+        raise ResumeError("No failed step found in the workflow history; nothing to resume.")
+    for ev in reversed(events):
+        if ev.event_id < scheduled and ev.event_type == ET.EVENT_TYPE_WORKFLOW_TASK_COMPLETED:
+            return ev.event_id
+    raise ResumeError("Could not locate the point to resume from in the workflow history.")
+
+
+def secrets_key_from_history(events: list) -> str | None:
+    """The redemption key recorded in the workflow's original input (``secrets.key``),
+    or None when the run held no secret. A resumed workflow replays that same input,
+    so the key its activities present must keep working."""
+    from temporalio.api.enums.v1 import EventType as ET
+    from temporalio.converter import DataConverter
+
+    for ev in events:
+        if ev.event_type == ET.EVENT_TYPE_WORKFLOW_EXECUTION_STARTED:
+            payloads = list(ev.workflow_execution_started_event_attributes.input.payloads)
+            if not payloads:
+                return None
+            args = DataConverter.default.payload_converter.from_payloads(payloads)
+            first = args[0] if args else None
+            ref = first.get("secrets") if isinstance(first, dict) else None
+            key = ref.get("key") if isinstance(ref, dict) else None
+            return key or None
+    return None

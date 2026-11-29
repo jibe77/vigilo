@@ -52,14 +52,19 @@ def _utc(dt: datetime) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-async def issue(session: AsyncSession, run_id: uuid.UUID, bundle: dict[str, str]) -> str:
+async def issue(
+    session: AsyncSession, run_id: uuid.UUID, bundle: dict[str, str], *,
+    key: str | None = None,
+) -> str:
     """Store ``bundle`` (kind -> value) for the run; return the redemption key.
-    Replaces any earlier record of the run."""
+    Replaces any earlier record of the run. ``key`` re-uses an existing redemption
+    key instead of drawing a new one: a resumed workflow keeps the key recorded in its
+    original input."""
     bundle = {k: v for k, v in bundle.items() if k in SECRET_KINDS and v}
     if not bundle:
         raise ValueError("nothing to store")
     settings = get_settings()
-    key = secrets.token_urlsafe(32)
+    key = key or secrets.token_urlsafe(32)
     await session.execute(delete(RunSecret).where(RunSecret.run_id == run_id))
     session.add(RunSecret(
         run_id=run_id,

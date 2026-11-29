@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.webapi.acl import accessible_repo_ids, require_run_access
 from src.webapi.auth.deps import current_active_user
 from src.webapi.db import get_async_session
-from src.webapi.engine.base import ExecutionEngine
+from src.webapi.engine.base import ExecutionEngine, ResumeError
 from src.webapi.engine.provider import get_engine
 from src.webapi.mailer_provider import get_mailer
 from src.webapi.models import (
@@ -22,6 +22,7 @@ from src.webapi.models import (
     RUN_SUCCEEDED,
     RUN_TERMINAL,
     Job,
+    Repository,
     Run,
     User,
 )
@@ -230,6 +231,38 @@ async def cancel_run(
         await engine.cancel(run)
         await session.commit()
         await session.refresh(run)
+    return run_to_read(run)
+
+
+@router.post("/runs/{run_id}/resume", response_model=RunRead)
+async def resume_run(
+    run_id: uuid.UUID,
+    user: User = Depends(current_active_user),
+    session: AsyncSession = Depends(get_async_session),
+    engine: ExecutionEngine = Depends(get_engine),
+) -> RunRead:
+    """Re-run a FAILED run from the step that failed, keeping the work already done.
+    Same authorization as cancel: run owner / job owner / admin. 409 when the run is not
+    failed or can no longer be resumed (e.g. the workflow history has expired)."""
+    run = await session.get(Run, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="Run not found")
+    await require_run_access(session, user, run)
+    if not await _may_control(run, user, session):
+        raise HTTPException(status_code=403, detail="Not permitted to resume this run")
+    if run.status != RUN_FAILED:
+        raise HTTPException(status_code=409, detail="Only a failed run can be resumed")
+    job = await session.get(Job, run.job_id)
+    repo = await session.get(Repository, job.repository_id) if job is not None else None
+    if job is None or repo is None:
+        raise HTTPException(status_code=409, detail="The run's job or repository no longer exists")
+    try:
+        await engine.resume(run, job, repo)
+    except ResumeError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await session.commit()
+    await session.refresh(run)
     return run_to_read(run)
 
 
