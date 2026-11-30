@@ -392,14 +392,23 @@ async def _push_from_clean_repo(
             return rc, f"could not create the push repository: {err[:200]}"
     ref = f"refs/heads/{branch}"
     src = os.path.join(repo_path, ".git")
+    # --update-shallow: the checkout's .git is a depth-1 clone (see
+    # rebuild_git_from_remote), so its branches sit on a shallow boundary. Without this
+    # flag git refuses to update the ref ("shallow roots are not allowed to be updated")
+    # yet exits 0, and the branch silently never reaches the push repository.
     rc, _o, err = await _run_git(
-        ["git", "fetch", "--no-tags", "--no-write-fetch-head", src, f"+{ref}:{ref}"],
+        ["git", "fetch", "--no-tags", "--no-write-fetch-head", "--update-shallow",
+         src, f"+{ref}:{ref}"],
         bare, protocols="file",
     )
     if rc != 0:
         return rc, f"could not stage {branch} for push: {err[:300]}"
-    rc, got, _e = await _run_git(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], bare)
-    if rc != 0 or got.strip() != tip:
+    rc, got, rev_err = await _run_git(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"], bare)
+    if rc != 0:
+        # The fetch reported success but produced no branch (a ref git rejected with
+        # only a warning): that is a staging failure, not a concurrent change.
+        return 1, f"could not stage {branch} for push: {(err or rev_err)[:300]}"
+    if got.strip() != tip:
         return 1, f"{branch} changed while it was being delivered; not pushed"
     return await _push_ref(bare, push_url, ref, token)
 
